@@ -130,6 +130,27 @@ nav .router-link-active { color: #fff; background: var(--accent); font-weight: 6
 .theme { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 10px; background: var(--field); color: var(--text); cursor: pointer; transition: 0.15s; }
 .theme:hover { color: var(--accent); }
 
+/* 数据总览和智能体达到最小工作尺寸后由外层滚动，保持地图、时间轴和工具栏可用。 */
+#app:has(> .app > :is(.ov, .agentscope-host)) { overflow: auto; }
+.app:has(> :is(.ov, .agentscope-host)) {
+  width: 100%;
+  height: 100%;
+  min-width: 840px;
+  min-height: 640px;
+}
+.topbar:has(+ :is(.ov, .agentscope-host)) nav a { transition-property: color, background-color; }
+
+@media (max-width: 1120px) {
+  .topbar:has(+ :is(.ov, .agentscope-host)) { gap: 10px; padding-inline: 10px; }
+  .topbar:has(+ :is(.ov, .agentscope-host)) nav { flex-shrink: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .topbar:has(+ :is(.ov, .agentscope-host)) nav a { padding-inline: 8px; }
+  .topbar:has(+ :is(.ov, .agentscope-host)) .top-actions { flex-shrink: 0; gap: 9px; }
+}
+@media (max-width: 960px) {
+  .topbar:has(+ :is(.ov, .agentscope-host)) .brand b { display: none; }
+  .topbar:has(+ :is(.ov, .agentscope-host)) nav a { padding-inline: 6px; }
+}
+
 .stub { display: grid; place-items: center; width: 100%; height: 100%; color: var(--muted); font-size: 22px; }
 
 .app .el-input__wrapper { background: var(--field); box-shadow: 0 0 0 1px var(--border) inset; border-radius: 10px; }

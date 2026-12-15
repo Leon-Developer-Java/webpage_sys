@@ -1,25 +1,73 @@
 <template>
   <aside class="meta-panel glass">
     <div class="mp-header">
-      <span class="mp-title">气象信息</span>
-      <button v-if="closable" class="close-btn" type="button" @click="emit('close')">×</button>
+      <span class="mp-title">{{ panelTitle }}</span>
+      <button v-if="closable" class="close-btn" type="button" :aria-label="'关闭' + panelTitle" @click="emit('close')">×</button>
     </div>
 
     <div class="mp-body">
       <slot v-if="!hasMeta" name="empty">
         <div class="empty-state">
           <div class="empty-visual"><el-icon><DataAnalysis /></el-icon></div>
-          <strong>暂无气象数据</strong>
+          <strong>{{ isPower ? '暂无光伏预测数据' : '暂无气象数据' }}</strong>
           <span>请选择包含可展示数据的数据源</span>
         </div>
       </slot>
 
       <template v-else>
-        <dl class="meta-list">
-          <template v-for="row in rows" :key="row.key">
+        <section v-if="isPower && powerPoint" class="weather-summary power-reading" aria-label="当前光伏功率">
+          <div class="element-heading">
+            <div class="element-name">
+              <small>预测功率</small>
+              <strong>{{ powerPoint.power }}</strong>
+            </div>
+            <div class="element-unit"><b>kW</b></div>
+          </div>
+          <dl class="element-scope">
+            <div><dt>北京时间</dt><dd>{{ powerPoint.time }}</dd></div>
+            <div><dt>较上时次</dt><dd>{{ powerPoint.change }}</dd></div>
+            <div><dt>占峰值比例</dt><dd>{{ powerPoint.share }}</dd></div>
+          </dl>
+        </section>
+        <section v-else-if="summary" class="weather-summary" :aria-label="'主要' + panelTitle">
+          <div v-if="summary.title || summary.unit" class="element-heading">
+            <div v-if="summary.title" class="element-name">
+              <small>{{ summary.isProduct ? "产品" : "气象要素" }}</small>
+              <strong>{{ summary.title }}</strong>
+            </div>
+            <div v-if="summary.unit" class="element-unit">
+              <small>单位</small>
+              <b>{{ summary.unit }}</b>
+            </div>
+          </div>
+          <p v-if="summary.subtitle" class="element-subtitle">{{ summary.subtitle }}</p>
+          <dl v-if="summary.level" class="element-scope">
+            <div>
+              <dt>层级</dt>
+              <dd :title="summary.level">{{ displayLevel(summary.level) }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section v-for="(group, i) in summary?.groups" :key="group.label" class="dimension" :aria-label="group.label">
+          <h4>
+            <span><el-icon aria-hidden="true"><Clock v-if="i === 0" /><Grid v-else /></el-icon>{{ group.label }}</span>
+            <strong>{{ group.value }}</strong>
+          </h4>
+          <dl v-if="group.fields.length" class="element-scope">
+            <div v-for="[label, value] in group.fields" :key="label">
+              <dt>{{ label }}</dt>
+              <dd>{{ value }}</dd>
+            </div>
+          </dl>
+          <StationMap v-if="isPower && group.station" :station="group.station" />
+        </section>
+
+        <dl v-if="rows.length" class="meta-list" :class="{ 'overview-list': overview }">
+          <div v-for="row in rows" :key="row.key" :class="{ 'long-row': row.long }">
             <dt>{{ row.label }}</dt>
             <dd>{{ row.value }}</dd>
-          </template>
+          </div>
         </dl>
 
         <section v-if="statRows.length" class="stat-chart">
@@ -47,17 +95,25 @@
 </template>
 
 <script setup>
-import {computed, nextTick, onBeforeUnmount, ref, watch} from "vue";
-import {DataAnalysis} from "@element-plus/icons-vue";
+import {computed, inject, nextTick, onBeforeUnmount, ref, watch} from "vue";
+import {Clock, DataAnalysis, Grid} from "@element-plus/icons-vue";
 import * as echarts from "echarts";
+import StationMap from "./StationMap.vue";
+import { displayLevel, elementHeading } from "../utils/weatherSummary";
+import { weatherDimensions } from "../utils/weatherResolution";
 
 const props = defineProps({
   meta: Object,
+  context: Object,
+  powerPoint: Object,
   himawariStatus: Object,
   closable: Boolean,
 });
 
 const emit = defineEmits(["close"]);
+const overview = inject("overviewDisplay", false);
+const isPower = computed(() => overview && props.context?.key === "pv_forecast");
+const panelTitle = computed(() => isPower.value ? "光伏信息" : "气象信息");
 
 function normalizeExtraRows(rows) {
   if (!Array.isArray(rows)) return [];
@@ -97,38 +153,66 @@ const allRows = computed(() => {
     ["file", "文件", info.file || meta.file?.name || meta.file_name || meta.source_file],
     ["element", "要素", elementValue],
     ["elementExplain", "含义", elementMeaning],
-    ["time", "时间", info.time],
-    ["level", "层级", info.level],
-    ["range", "范围", info.range],
+    ["time", "时间", info.time ?? meta.time],
+    ["level", "层级", info.level ?? meta.level],
+    ["range", "范围", info.range ?? meta.range],
     ["grid", "网格", info.grid],
     ["resolution", "分辨率", info.resolution || info.spatial_resolution || meta.resolution || meta.spatial_resolution],
     ["timeResolution", "时间分辨率", info.timeResolution],
     ["spatialResolution", "空间分辨率", info.spatialResolution],
-    ["unit", "单位", info.unit],
+    ["unit", "单位", info.unit ?? meta.unit],
     ["missing", "缺测", info.missing],
     ["status", "状态", info.status],
   ];
   const extraRows = normalizeExtraRows(meta.extraRows || info.extraRows);
 
   return [...baseRows, ...extraRows]
-      .filter(([, , value]) => isMeaningfulValue(value))
+      .filter(([key, , value]) => isMeaningfulValue(value) && !(overview && key === "file"))
       .map(([key, label, value]) => ({key, label, value: formatPanelValue(key, value)}));
 });
 
 function isMeaningfulValue(value) {
   if (value === undefined || value === null) return false;
   const text = String(value).trim().toLowerCase();
-  return Boolean(text) && !["—", "-", "undefined", "null"].includes(text);
+  return Boolean(text) && !["—", "-", "undefined", "null", "nan", "nan/fillvalue", "[object object]"].includes(text);
 }
 
 const hasMeta = computed(() => {
+  if (overview) return Boolean(props.powerPoint || summary.value || rows.value.length || statRows.value.length);
   const primaryKeys = new Set(["file", "element", "time", "range", "grid", "resolution"]);
   return allRows.value.some(row => primaryKeys.has(row.key));
 });
 
 const STAT_KEYS = ["min", "mean", "max"];
+const SUMMARY_KEYS = new Set([
+  "element", "unit", "time", "level", "range", "steps", "grid",
+  "resolution", "timeResolution", "spatialResolution",
+]);
 
-const rows = computed(() => allRows.value.filter(row => !STAT_KEYS.includes(row.key)));
+const summary = computed(() => {
+  if (!overview || !allRows.value.length) return null;
+  const values = Object.fromEntries(allRows.value.map(row => [row.key, row.value]));
+  const heading = elementHeading(values.element || props.context?.label, values.unit);
+  const groups = weatherDimensions(values, props.meta, props.context);
+  return { ...heading, isProduct: !values.element, unit: values.unit, time: values.time, level: values.level, groups };
+});
+
+const rows = computed(() => {
+  const details = allRows.value.filter(row => !STAT_KEYS.includes(row.key));
+  if (!overview) return details;
+  // A layer can supply the same key in weather_info and extraRows.
+  const unique = new Map();
+  const repeatedStatus = [summary.value?.time, summary.value?.level].filter(Boolean).join(" · ");
+  for (const row of details) {
+    if (SUMMARY_KEYS.has(row.key) || unique.has(row.key)) continue;
+    if (row.key === "status" && row.value === repeatedStatus) continue;
+    const long = /说明|含义|描述/.test(row.label) || String(row.value).length > 24;
+    const label = { Product: "产品", Domain: "计算区域", "Variable count": "可选要素数" }[row.label] || row.label;
+    const status = row.key === "status" && {parsed: "解析完成", succeeded: "已完成"}[row.value];
+    unique.set(row.key, { ...row, label, value: status || row.value, long });
+  }
+  return [...unique.values()].sort((a, b) => Number(a.long) - Number(b.long));
+});
 
 const statRows = computed(() => {
   const byKey = {};
@@ -297,6 +381,7 @@ function formatScene(value) {
 function formatPanelValue(key, value) {
   if (key !== "time") return value;
   const text = (props.himawariStatus && formatBeijingTime(value)) || String(value || "");
+  if (overview) return text;
   return text.replace(/^(\d{4}[-/]\d{1,2}[-/]\d{1,2})[\sT]+/, "$1\n");
 }
 
@@ -410,7 +495,7 @@ function formatBeijingDate(date) {
   margin-bottom: 8px;
 }
 
-.meta-list dd:last-child {
+.meta-list > div:last-child dd {
   border-bottom: 0;
   margin-bottom: 0;
   padding-bottom: 0;
@@ -427,6 +512,154 @@ dd {
   line-height: 1.4;
   white-space: pre-line;
   word-break: break-word;
+}
+
+.weather-summary {
+  margin: -14px -14px 4px;
+  padding: 14px;
+  color: var(--text);
+  background: linear-gradient(125deg, var(--accent-soft), transparent 95%);
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.element-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.element-heading small,
+.element-scope dt,
+.overview-list dt {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 66%, transparent);
+}
+
+.element-name,
+.element-unit {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.element-name strong {
+  font-size: 18px;
+  line-height: 1.35;
+}
+
+.power-reading .element-heading { align-items: flex-end; }
+.power-reading .element-name strong { font-size: 23px; }
+.power-reading .element-unit { padding-bottom: 3px; }
+
+.element-unit {
+  justify-items: end;
+  max-width: 45%;
+  margin-left: auto;
+}
+
+.element-unit b {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: color-mix(in srgb, var(--accent) 68%, var(--text));
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: right;
+}
+
+.element-subtitle {
+  margin: 4px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.dimension {
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dimension h4 {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 0;
+  gap: 4px 8px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.dimension h4 span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dimension .el-icon {
+  font-size: 14px;
+  color: var(--accent);
+}
+
+.dimension strong {
+  margin-left: auto;
+  text-align: right;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--accent) 68%, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.dimension .element-scope { margin-top: 8px; }
+
+.element-scope {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.weather-summary > * + .element-scope { margin-top: 9px; }
+
+.element-scope > div,
+.overview-list > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+}
+
+.element-scope dd,
+.overview-list dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-list > div {
+  padding: 9px 0;
+}
+
+.overview-list > div + div { border-top: 1px solid var(--border); }
+.overview-list dd {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.overview-list .long-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.overview-list .long-row dd {
+  text-align: left;
+  line-height: 1.65;
 }
 
 .stat-chart {

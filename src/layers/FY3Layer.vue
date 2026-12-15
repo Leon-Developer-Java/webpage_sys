@@ -222,6 +222,7 @@ function buildVariableInfo() {
     level: item.level || "卫星观测",
     range: formatExtent(frame.extent || meta.extent || imageExtent.value),
     grid: formatGrid(item.grid || meta.grid),
+    displayAsset: item.resolution_assets?.[effectiveResolution.value],
     missing: warnings.length ? warnings.join("；") : (item.missing ?? "—"),
     unit: item.display_unit || item.unit || "",
     status: frame.status === "no_coverage" || meta.status === "no_coverage" ? "无区域覆盖" : "解析完成",

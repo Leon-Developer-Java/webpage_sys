@@ -8,20 +8,19 @@
     </div>
     <div v-else class="frame-shell">
       <iframe
-        :key="conversationId"
+        :key="frameKey"
         ref="agentFrame"
-        :class="['agentscope-frame', { ready: frameReady }]"
+        :class="['agentscope-frame', { ready: stage === 'ready' }]"
+        :inert="stage !== 'ready'"
         :src="config.webUrl"
         title="智慧气象 AgentScope"
         allow="clipboard-read; clipboard-write; fullscreen"
         allowfullscreen
         @load="handleFrameLoad"
       />
-      <div v-if="!frameReady" class="frame-status glass" role="status">
-        <strong>{{ frameError ? 'AgentScope UI 未就绪' : '正在连接 AgentScope' }}</strong>
-        <p>{{ frameError || '等待嵌入页面完成身份握手…' }}</p>
-        <code>{{ config.webUrl }}</code>
-      </div>
+      <Transition name="reveal-chat">
+        <AgentLoading v-if="stage !== 'ready'" :stage="stage" :timed-out="timedOut" @retry="reloadFrame" />
+      </Transition>
     </div>
   </section>
 </template>
@@ -29,6 +28,7 @@
 <script setup>
 import { inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import AgentLoading from "../components/AgentLoading.vue";
 import {seasonalContextFromQuery} from '../utils/seasonalAgentContext';
 import { ensureFreshToken, getToken, getUser } from "../api.js";
 import {
@@ -43,8 +43,9 @@ const router = useRouter();
 const route = useRoute();
 const dark = inject("theme", ref(true));
 const agentFrame = ref(null);
-const frameReady = ref(false);
-const frameError = ref("");
+const frameKey = ref(0);
+const stage = ref("connecting");
+const timedOut = ref(false);
 const conversationId = ref(createAgentScopeConversationId());
 let handshakeTimer = null;
 let refreshTimer = null;
@@ -56,7 +57,7 @@ const config = resolveAgentScopeEmbedConfig(import.meta.env, {
 function sendAuthContext() {
   const frameWindow = agentFrame.value?.contentWindow;
   const token = getToken();
-  if (!frameWindow || config.error) return;
+  if (!frameWindow || config.error || stage.value === "connecting") return;
   if (!token) {
     frameWindow.postMessage({ type: "weather-agent-auth-expired" }, config.webOrigin);
     return;
@@ -79,16 +80,21 @@ function clearHandshakeTimer() {
   handshakeTimer = null;
 }
 
-function handleFrameLoad() {
-  if (frameReady.value) {
-    sendAuthContext();
-    return;
-  }
+function waitForFrame(ms = 20000) {
   clearHandshakeTimer();
-  frameError.value = "";
-  handshakeTimer = window.setTimeout(() => {
-    frameError.value = "5173 未返回 AgentScope 嵌入握手；请确认该端口运行的是 AgentScope Web UI，而不是 webpage_sys。";
-  }, 2500);
+  timedOut.value = false;
+  handshakeTimer = window.setTimeout(() => { timedOut.value = true; }, ms);
+}
+
+function reloadFrame() {
+  stage.value = "connecting";
+  frameKey.value += 1;
+  waitForFrame();
+}
+
+function handleFrameLoad() {
+  if (stage.value === "connecting") waitForFrame(2500);
+  else sendAuthContext();
 }
 
 function openModelRun(runId) {
@@ -107,9 +113,15 @@ function handleAgentScopeMessage(event) {
   }
   if (payload.type === "weather-agent-auth-ready") {
     clearHandshakeTimer();
-    frameError.value = "";
-    frameReady.value = true;
+    // Older embeds only signal auth readiness. Newer embeds also signal their first render.
+    stage.value = payload.waitForUi === true ? "starting" : "ready";
+    if (stage.value === "starting") waitForFrame();
     sendAuthContext();
+    return;
+  }
+  if (payload.type === "weather-agent-ui-ready" && stage.value === "starting") {
+    clearHandshakeTimer();
+    stage.value = "ready";
     return;
   }
   if (payload.type === "weather-agent-open-icing-map") {
@@ -146,10 +158,8 @@ function handleAgentScopeMessage(event) {
 watch(dark, sendAuthContext);
 // Query-only navigation reuses this Vue component, but represents a new task.
 watch(() => route.fullPath, () => {
-  clearHandshakeTimer();
-  frameReady.value = false;
-  frameError.value = "";
   conversationId.value = createAgentScopeConversationId();
+  reloadFrame();
 });
 async function refreshAuth() {
   try {
@@ -161,6 +171,7 @@ async function refreshAuth() {
 }
 function onVisible() { if (!document.hidden) void refreshAuth(); }
 onMounted(() => {
+  if (!config.error) waitForFrame();
   window.addEventListener("message", handleAgentScopeMessage);
   window.addEventListener("weather-auth-changed", sendAuthContext);
   window.addEventListener("storage", sendAuthContext);
@@ -210,30 +221,15 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
-.frame-status {
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  position: absolute;
-  inset: 0;
-  gap: 10px;
-  padding: 24px;
-  color: var(--muted);
-  text-align: center;
+.reveal-chat-leave-active {
+  pointer-events: none;
+  transition: opacity 180ms ease-out;
 }
 
-.frame-status strong {
-  color: var(--text);
-  font-size: 18px;
-}
+.reveal-chat-leave-to { opacity: 0; }
 
-.frame-status p {
-  max-width: 620px;
-  margin: 0;
-}
-
-.frame-status code {
-  color: var(--accent);
+@media (prefers-reduced-motion: reduce) {
+  .reveal-chat-leave-active { transition: none; }
 }
 
 .config-error {

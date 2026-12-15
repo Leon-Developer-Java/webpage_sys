@@ -205,6 +205,7 @@ function buildHimawariVariableInfo({ product, display: displayData }) {
     level: weather.level || "卫星观测",
     range: weather.range || formatExtent(meta.extent || displayData?.extent),
     grid: weather.grid || formatGrid(meta.grid || displayData?.grid),
+    displayAsset: product?.resolution_assets?.[selectedResolution.value],
     unit,
     missing: isRgb ? "—" : weather.missing || product?.missing || "—",
     status: weather.status || "解析完成",
@@ -357,7 +358,7 @@ watch(() => props.resolution, (value) => {
 
 watch(() => [display.value, imageExtent.value], flyToData, { immediate: true });
 
-watch(() => selectedProductKey.value, emitSelectedVariableInfo);
+watch([selectedProductKey, selectedResolution], emitSelectedVariableInfo);
 watch(selectedResolution, (val) => emit("resolution-change", val));
 
 onBeforeUnmount(() => {

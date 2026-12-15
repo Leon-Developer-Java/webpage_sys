@@ -1,8 +1,8 @@
 <template>
-  <div class="ov">
+  <div ref="overview" class="ov" @keydown.esc="floatingPanel = null">
     <aside class="rail glass">
-      <button :class="{ on: dockOpen && tool === 'select' }" @click="openTool('select')"><el-icon><Collection /></el-icon><span>数据源</span></button>
-      <button :class="{ on: propsOpen }" @click="propsOpen = !propsOpen"><el-icon><Document /></el-icon><span>信息</span></button>
+      <button :class="{ on: dockOpen && tool === 'select' }" :aria-expanded="dockOpen && tool === 'select'" @click="openTool('select')"><el-icon><Collection /></el-icon><span>数据源</span></button>
+      <button :class="{ on: propsOpen }" :aria-expanded="propsOpen" @click="openTool('info')"><el-icon><Document /></el-icon><span>信息</span></button>
       <button :class="{ on: dockOpen && tool === 'proj' }" @click="openTool('proj')"><el-icon><Position /></el-icon><span>投影</span></button>
       <button :class="{ on: dockOpen && tool === 'base' }" @click="openTool('base')"><el-icon><MapLocation /></el-icon><span>底图</span></button>
       <button :class="{ on: showGrid }" @click="showGrid = !showGrid"><el-icon><Grid /></el-icon><span>经纬网</span></button>
@@ -20,10 +20,10 @@
       </button>
     </aside>
 
-    <section v-if="dockOpen" class="dock glass" :class="{'seasonal-dock': tool === 'select' && catalogSourceKey === 'seasonal'}">
-      <div class="dock-head"><h3>{{ dockTitle }}</h3><el-icon @click="dockOpen = false"><Close /></el-icon></div>
+    <section v-if="dockOpen" class="dock glass" :class="{ floating: dockFloating, 'seasonal-dock': tool === 'select' && catalogSourceKey === 'seasonal' }">
+      <div class="dock-head"><h3>{{ dockTitle }}</h3><el-icon @click="openTool(tool)"><Close /></el-icon></div>
 
-      <template v-if="tool === 'select'">
+      <div v-if="tool === 'select'" class="source-content" :class="{ 'has-more': moreBelow }">
         <div class="resource-filter">
           <template v-for="group in sourceGroups" :key="group.label">
             <label class="filter-label">{{ group.label }}</label>
@@ -224,11 +224,12 @@
               </template>
               <span v-else>{{ resourceTimeRange(item) }}</span>
               <span v-if="item.product_id">{{ productRegion(item) }}</span>
-              <span v-else>{{ formatFileSize(item.file_size) }} · {{ item.elements.length }} 个要素</span>
+              <span v-else>{{ formatFileSize(item.file_size) }}<template v-if="item.elements"> · {{ item.elements.length }} 个要素</template></span>
             </li>
           </ul>
+          <span ref="resourceEnd" class="resource-end" aria-hidden="true"></span>
         </div>
-      </template>
+      </div>
 
       <template v-else-if="tool === 'proj'">
         <p class="pick-hint">选择地图投影方式</p>
@@ -252,17 +253,24 @@
           </button>
         </div>
       </template>
+      <div v-if="tool === 'select' && moreBelow" class="scroll-hint" aria-hidden="true">
+        向下滚动查看更多 <el-icon><ArrowDown /></el-icon>
+      </div>
     </section>
 
-    <div class="center">
+    <div class="center" @pointerdown="floatingPanel = null">
       <div class="maps" :style="mapsGrid">
         <div
           :class="['cell', { 'cell-4': layout === '4', sel: layout !== '1' && selectedPane === i }]"
           v-for="(p, i) in panes" :key="layout + '-' + i"
+          v-loading="paneLoading[i]"
+          :aria-busy="paneLoading[i]"
+          :element-loading-text="'正在加载 ' + p.btn + '…'"
+          element-loading-custom-class="display-loading"
           @pointerdown="onPaneDown"
           @click="onPaneClick(i, $event)"
         >
-          <span class="cell-tag">{{ paneLabels[i] || p.btn }}</span>
+          <span v-if="p.key !== 'pv_forecast'" class="cell-tag">{{ paneLabels[i] || p.btn }}</span>
           <div v-if="p.key === 'seasonal' && !seasonalPaneReady(i)" class="seasonal-display-pending" role="status">
             <b>{{ resourcesLoading ? '正在准备可选数据…' : '请先选择季节降水产品和时间' }}</b>
             <span>在左侧选择完成后，点击“确认展示”加载降水图。</span>
@@ -275,7 +283,13 @@
             <button v-if="canUseAgents" type="button" class="seasonal-agent-button" :disabled="resourcesLoading" @click.stop="openSeasonalAgent(i)">让季节降水助手解读当前图</button>
           </div>
           <span v-if="layout !== '1' && selectedPane === i" class="cell-sel-tag"><i></i>SELECTED</span>
-          <ProjMap
+          <BusinessProduct v-if="p.business" :parsed="layerParsed(p.key, i)"
+            @power-point="onPowerPoint(i, $event)"
+            :key="resourceRenderKey(p.key, i)" />
+          <ProjMap v-else
+            :region-clip="regionClipInput(p.key, i)"
+            :frame-key="frameKeys[i]"
+            @frame-settled="key => settledFrames[i] = key"
             :grid="showGrid"
             :dark="mapDark"
             :vector="showVector"
@@ -304,7 +318,7 @@
         </div>
       </div>
 
-      <div class="timebar glass">
+      <div v-if="!catalogModel?.business" class="timebar glass">
         <div class="tb-head" :class="{ 'radar-head': active === 'radar' }">
           <span v-if="active === 'seasonal'" class="seasonal-axis-label">有效时间 · 北京时间</span>
           <button class="tc-btn" :disabled="!timelineInteractive" @click="setTimeIndex(0)"><el-icon><DArrowLeft /></el-icon></button>
@@ -335,10 +349,13 @@
 
     <MetaPanel
       v-if="propsOpen"
+      :class="{ floating: infoFloating }"
       :meta="meta"
-      :himawari-status="active === 'himawari' ? himawariStatus : null"
+      :context="weatherContext"
+      :power-point="activePowerPoint"
+      :himawari-status="catalogSourceKey === 'himawari' ? himawariStatus : null"
       closable
-      @close="propsOpen = false"
+      @close="openTool('info')"
     />
   </div>
 </template>
@@ -348,7 +365,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, w
 import { useRoute, useRouter } from "vue-router";
 import { seasonalAgentContext, seasonalAgentQuery } from "../utils/seasonalAgentContext";
 import { ElNotification } from "element-plus";
-import { ArrowLeft, ArrowRight, Check, Close, Collection, Connection, DArrowLeft, DArrowRight, DataAnalysis, Document, FolderOpened, Grid, Loading, MapLocation, Monitor, Moon, Operation, Position, RefreshRight, Sunny, VideoPlay, VideoPause } from "@element-plus/icons-vue";
+import { ArrowDown, ArrowLeft, ArrowRight, Check, Close, Collection, Connection, DArrowLeft, DArrowRight, DataAnalysis, Document, FolderOpened, Grid, Loading, MapLocation, Monitor, Moon, Operation, Position, RefreshRight, Sunny, VideoPlay, VideoPause } from "@element-plus/icons-vue";
 import {
   downloadSeasonalProduct,
   getDisplayResource,
@@ -365,7 +382,9 @@ import {
   waitForSatelliteParseTask,
 } from "../api";
 import { preloadFrames } from "../utils/frameImageCache";
+import { canClipRegion } from "../utils/regionClip";
 import { filterSeasonalResource, forecastTimestamp, formatForecastTime, matchingSeasonalTimes, seasonalIssueTime, seasonalResourceTimes } from "../utils/seasonalSelection";
+import { weatherTimestamp } from "../utils/weatherResolution";
 import ProjMap from "../components/ProjMap.vue";
 import MetaPanel from "../components/MetaPanel.vue";
 import TimeAxis from "../components/TimeAxis.vue";
@@ -379,8 +398,11 @@ import HimawariLayer from "../layers/HimawariLayer.vue";
 import FY3Layer from "../layers/FY3Layer.vue";
 import WrfLayer from "../layers/WrfLayer.vue";
 import ForecastProductLayer from "../layers/ForecastProductLayer.vue";
+import BusinessProduct from "../layers/BusinessProduct.vue";
 
 const dark = inject("theme");
+// The source list identifies files. Keep the map controls and information panel focused on the weather.
+provide("overviewDisplay", true);
 const router = useRouter();
 const canUseAgents = computed(() => (getUser()?.role || 0) >= 2);
 
@@ -415,9 +437,16 @@ const dataSources = [
 const forecastSources = Number(getUser()?.role) >= 2 ? [
   {key: "nowcast", btn: "短临预报", modelId: "precipitation_nowcasting", comp: ForecastProductLayer},
   {key: "icing", btn: "覆冰预测", modelId: "icing_prediction", comp: ForecastProductLayer},
+  {key: "pv_forecast", btn: "光伏功率", modelId: "pv_forecast", business: "prediction"},
+  {key: "grid_galloping", btn: "线路舞动", modelId: "grid_galloping", business: "prediction"},
+  {key: "multi_nowcast", btn: "雷达回放", modelId: "multi_nowcast", business: "prediction"},
+  {key: "pv_decision", btn: "光伏异常报告", modelId: "pv_forecast", business: "decision"},
 ] : [];
 const sourceGroups = [{label: "数据类型", sources: dataSources}];
-if (forecastSources.length) sourceGroups.push({label: "预测产品", sources: forecastSources});
+if (forecastSources.length) {
+  sourceGroups.push({label: "预测产品", sources: forecastSources.filter(item => item.business !== "decision")});
+  sourceGroups.push({label: "决策产品", sources: forecastSources.filter(item => item.business === "decision")});
+}
 const sources = [...dataSources, ...forecastSources];
 
 const projections = ["等经纬", "墨卡托", "正弦", "罗宾逊", "兰博托", "卫星正视", "北极", "南极"];
@@ -426,11 +455,36 @@ function isGribLayerKey(key) {
   return key === "gfs" || key === "ecmwf" || key === "seasonal";
 }
 
-const tool = ref("select");
-const dockOpen = ref(true);
+const overview = ref(null);
+const overviewWidth = ref(window.innerWidth);
+// 中间保留至少 720px。工具栏和留白占 98px，左、右栏含间距分别占 310px、250px。
+const dockFloating = computed(() => overviewWidth.value < 1130);
+const infoFloating = computed(() => overviewWidth.value < 1380);
+// 临时面板只打开一个，独立保留用户在宽屏下的开关选择。
+const pinnedTool = ref("select");
+const pinnedInfo = ref(true);
+const floatingPanel = ref(null);
+const tool = computed(() => dockFloating.value ? floatingPanel.value : pinnedTool.value);
+const dockOpen = computed(() => !!tool.value && tool.value !== "info");
+const propsOpen = computed(() => infoFloating.value ? floatingPanel.value === "info" : pinnedInfo.value);
+watch([dockFloating, infoFloating], () => { floatingPanel.value = null; });
+
+// 观察列表末尾，兼容普通列表和季节降水筛选区的滚动、异步加载及窗口缩放。
+const resourceEnd = ref(null);
+const moreBelow = ref(false);
+watch(resourceEnd, (end, _, onCleanup) => {
+  moreBelow.value = false;
+  if (!end) return;
+  const observer = new IntersectionObserver(([entry]) => {
+    moreBelow.value = !entry.isIntersecting;
+  }, { root: end.closest(".source-content") });
+  observer.observe(end);
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+
+let overviewObserver;
 const showGrid = ref(true);
 const layout = ref("1");
-const propsOpen = ref(true);
 const route = useRoute();
 const requestedSource = String(route.query.data_type ?? "").trim().toLowerCase();
 const active = ref(sources.some(source => source.key === requestedSource) ? requestedSource : "radar");
@@ -445,6 +499,9 @@ const dataResources = ref([]);
 const selectedResource = ref(null);
 const selectedResourceUuid = ref("");
 const resourcesLoading = ref(false);
+const loadingPane = ref(null);
+const loadingResourceId = ref("");
+const settledFrames = ref({});
 const resourcesError = ref("");
 const resourceStartTime = ref("");
 const resourceEndTime = ref("");
@@ -516,6 +573,7 @@ const resourceListLabel = computed(() =>
     : `${activeSourceLabel.value} 最近数据`,
 );
 const catalogSelectedResourceUuid = computed(() => {
+  if (resourcesLoading.value && loadingResourceId.value) return loadingResourceId.value;
   if (catalogSourceKey.value === 'seasonal') return seasonalDraftResource.value?.file_uuid || '';
   if (layout.value !== "1" && selectedPane.value >= 0) {
     return paneParsed.value[selectedPane.value]?.fileUuid || "";
@@ -538,8 +596,8 @@ function overlapsSelectedTime(item) {
   if (!resourceStartTime.value || !resourceEndTime.value) return true;
   const selectedStart = timestamp(resourceStartTime.value);
   const selectedEnd = timestamp(resourceEndTime.value);
-  const itemStart = timestamp(item?.time_start);
-  const itemEnd = timestamp(item?.time_end || item?.time_start);
+  const itemStart = timestamp(item?.time_start || item?.created_at);
+  const itemEnd = timestamp(item?.time_end || item?.time_start || item?.created_at);
   if (![selectedStart, selectedEnd, itemStart, itemEnd].every(Number.isFinite)) return false;
   return itemStart <= selectedEnd && itemEnd >= selectedStart;
 }
@@ -637,10 +695,8 @@ async function stageSeasonalResource(item,{variableKey=null,validTime=null}={}) 
   if(catalogSourceKey.value!=='seasonal')return;
   clearSeasonalPresentation();
   seasonalDraftResource.value=null;seasonalDraftTime.value='';
-  const requestId=++resourceRequestId;
-  resourcesError.value='';
+  const requestId = beginResourceLoad(selectedPane.value, item?.file_uuid);
   if(!item?.file_uuid){resourcesLoading.value=false;return;}
-  resourcesLoading.value=true;
   const start=resourceStartTime.value && resourceEndTime.value ? timestamp(resourceStartTime.value) : NaN;
   const end=resourceStartTime.value && resourceEndTime.value ? timestamp(resourceEndTime.value) : NaN;
   try {
@@ -860,7 +916,7 @@ function onPaneDown(e) {
 
 function onPaneClick(i, e) {
   if (layout.value === "1") return;
-  if (e.target.closest(".layer-card")) return;
+  if (e.target.closest(".layer-card, .display-loading")) return;
   if (paneDownAt && Math.hypot(e.clientX - paneDownAt[0], e.clientY - paneDownAt[1]) > 5) return;
   const deselecting = selectedPane.value === i;
   if (deselecting) {
@@ -1029,6 +1085,8 @@ function onLayerDisplayLoaded(paneIndex, key, payload) {
 }
 
 function onLayerDisplayError(paneIndex, key, message) {
+  if (panes.value[paneIndex]?.key !== key) return;
+  settledFrames.value[paneIndex] = frameKeys.value[paneIndex];
   const text = String(message || "图层数据加载失败");
   paneLabels.value = {...paneLabels.value, [paneIndex]: `${sources.find(item => item.key === key)?.btn || key} · 加载失败`};
   if (paneIndex !== 0) return;
@@ -1176,8 +1234,8 @@ function collectTimes(source) {
 
 function formatAxisTime(value) {
   const text = String(value || "");
-  if (/^\d{10}$/.test(text)) return `${text.slice(4, 6)}-${text.slice(6, 8)} ${text.slice(8, 10)}:00`;
-  const parsedDate = new Date(text);
+  const stamp = weatherTimestamp(text);
+  const parsedDate = new Date(Number.isFinite(stamp) ? stamp : text);
   if (!Number.isNaN(parsedDate.getTime())) return formatBeijingTime(parsedDate);
   const match = text.match(/T(\d{2}):?(\d{2})?/) || text.match(/\s(\d{2}):?(\d{2})?/);
   if (match) return `${match[1]}:${match[2] || "00"}`;
@@ -1741,6 +1799,7 @@ watch(
 
 
 onBeforeUnmount(() => {
+  overviewObserver?.disconnect();
   clearInterval(animTimer);
   if (himawariStatusTimer) clearInterval(himawariStatusTimer);
   cmaPlaybackWaiting.value = false;
@@ -1755,6 +1814,8 @@ async function refreshHimawariStatus() {
 }
 
 onMounted(async () => {
+  overviewObserver = new ResizeObserver(() => { overviewWidth.value = overview.value.clientWidth; });
+  overviewObserver.observe(overview.value);
   refreshHimawariStatus();
   himawariStatusTimer = window.setInterval(refreshHimawariStatus, 5000);
   const context = seasonalAgentContext({fileUuid:route.query.file_uuid, variableKey:route.query.variable_key, validTime:route.query.valid_time});
@@ -1972,6 +2033,41 @@ function normalizeParsedMeta(result) {
   };
 }
 
+// A split view can have different station forecasts on each pane.
+const powerPoints = ref({});
+const lastPowerPane = ref(0);
+function onPowerPoint(pane, point) {
+  powerPoints.value[pane] = { source: layerParsed("pv_forecast", pane), point };
+  lastPowerPane.value = pane;
+}
+const activePowerPoint = computed(() => {
+  if (catalogSourceKey.value !== "pv_forecast") return null;
+  const pane = selectedPane.value >= 0 ? selectedPane.value : lastPowerPane.value;
+  const reading = powerPoints.value[pane];
+  return reading?.source && reading.source === layerParsed("pv_forecast", pane) ? reading.point : null;
+});
+
+// Keep the panel on the selected pane's variable and timeline, including filtered forecasts.
+const weatherContext = computed(() => {
+  const key = catalogSourceKey.value;
+  const pane = layout.value !== "1" ? selectedPane.value : -1;
+  const display = pane >= 0 ? paneDisplays.value[pane] : layerDisplays.value[key];
+  const resource = pane >= 0 ? paneParsed.value[pane]?.resource
+    : parsedLayerKey.value === key ? selectedResource.value : null;
+  const raw = resource?.meta || display?.meta_json ||
+    (key === "pv_forecast" && layerParsed(key, pane)?.meta) || {};
+  const layer = preferredVariableLayer(display) || preferredVariableLayer(raw);
+  const times = firstArray(
+    collectTimes(display),
+    resource?.times,
+    key === "himawari" && !resource ? himawariTimeline.value.map(item => item.time) : [],
+    collectTimes(raw),
+  );
+  const index = catalogModel.value && !catalogModel.value.business
+    ? forecastFrameIndex(key, Math.max(0, pane)) : layerTimeIndex.value;
+  return { key, label: activeSourceLabel.value, display, raw, layer, times, index };
+});
+
 const meta = computed(() => {
   if (layout.value !== "1" && selectedPane.value >= 0) {
     const paneDisplay = paneDisplays.value[selectedPane.value];
@@ -1979,6 +2075,7 @@ const meta = computed(() => {
     if (paneMeta) return paneMeta;
     const paneResource = paneParsed.value[selectedPane.value];
     if (paneResource?.parsed) return normalizeParsedMeta(paneResource.parsed);
+    if (catalogSourceKey.value === "pv_forecast") return normalizeParsedMeta(layerParsed("pv_forecast", selectedPane.value));
     return null;
   }
 
@@ -2281,6 +2378,25 @@ const panes = computed(() => {
   });
 });
 
+// List and detail requests can finish before a layer fetches and decodes its first image.
+// Only an actual selection waits for a frame. Reports, empty lists and drafts have none.
+const frameKeys = computed(() => panes.value.map((source, i) => {
+  if (source.business || (source.key === "seasonal" && !seasonalPaneReady(i))) return "";
+  const id = resourceRenderKey(source.key, i);
+  if (!id || id === "latest") return "";
+  if (source.modelId && !layerParsed(source.key, i)?.frames?.[0]?.url) return "";
+  return source.key + "-" + id;
+}));
+watch(frameKeys, (keys, previous) => {
+  keys.forEach((key, i) => {
+    if (key !== previous[i]) delete settledFrames.value[i];
+  });
+});
+const paneLoading = computed(() => frameKeys.value.map((key, i) =>
+  (resourcesLoading.value && (loadingPane.value === -1 || loadingPane.value === i)) ||
+  Boolean(key && settledFrames.value[i] !== key)
+));
+
 const mapsGrid = computed(() => {
   if (layout.value === "1") return {gridTemplate: "1fr / 1fr"};
   if (layout.value === "2") return {gridTemplate: "1fr / 1fr 1fr"};
@@ -2299,6 +2415,7 @@ function toggleVector() {
 }
 
 function cycleLayout() {
+  settledFrames.value = {};
   layout.value = layout.value === "1" ? "2" : layout.value === "2" ? "4" : "1";
   if (layout.value === "1") linked.value = false;
   paneLabels.value = {};
@@ -2309,12 +2426,13 @@ function cycleLayout() {
 }
 
 function openTool(name) {
-  if (dockOpen.value && tool.value === name) dockOpen.value = false;
-  else {
-    tool.value = name;
-    dockOpen.value = true;
-    if (name === "select") refreshDataResources({ autoSelect: true });
+  if (name === "info" && !infoFloating.value) {
+    pinnedInfo.value = !pinnedInfo.value;
+    return;
   }
+  const panel = name === "info" || dockFloating.value ? floatingPanel : pinnedTool;
+  panel.value = panel.value === name ? null : name;
+  if (panel.value === "select") refreshDataResources({ autoSelect: true });
 }
 
 function sourceDataType(key = active.value) {
@@ -2331,6 +2449,7 @@ function formatFileSize(value) {
 }
 
 function resourceTimeRange(item) {
+  if (!item?.time_start && item?.created_at) return "生成于 " + formatAxisTime(item.created_at);
   if (!item?.time_start) return "无有效时间";
   const start = formatAxisTime(item.time_start);
   const end = formatAxisTime(item.time_end);
@@ -2342,6 +2461,7 @@ function resourceId(item) {
 }
 
 function resourceTitle(item) {
+  if (item.product && item.title) return item.title;
   if (!item.product_id) return item.file_name;
   const name = item.mode === "uploaded_era5_netcdf_history" ? "覆冰历史回算" : activeSourceLabel.value;
   return item.issue_time ? `${name} · ${formatAxisTime(item.issue_time)} 起报` : name;
@@ -2353,6 +2473,9 @@ function productRegion(item) {
 
 function resourceStatus(item) {
   if (catalogSourceKey.value === 'seasonal') return `匹配 ${seasonalMatches(item).length} 时次`;
+  if (item.product === "decision") return "报告";
+  if (item.product && item.frame_count === 1) return "单次";
+  if (item.mode === "power_predict") return `${item.frame_count} 个时次`;
   return `${item.frame_count || 0} 帧`;
 }
 
@@ -2362,6 +2485,13 @@ function resourceProductLabel(item) {
   const provider = attributes.providers?.[0] || attributes.provider?.[0] || "";
   if (!product && !provider) return "";
   return [product, provider].filter(Boolean).join(" · ");
+}
+
+function regionClipInput(key, paneIndex) {
+  if (!canClipRegion(key)) return null;
+  const pane = layout.value !== "1" ? paneParsed.value[paneIndex] : null;
+  const resource = pane?.key === key ? pane.parsed : parsedLayerKey.value === key ? parsed.value : null;
+  return { id: key + "-" + resourceRenderKey(key, paneIndex), dataType: sourceDataType(key), resource };
 }
 
 function resourceRenderKey(key, paneIndex = 0) {
@@ -2430,14 +2560,22 @@ async function onSeasonalProductChange() {
   await stageSeasonalResource(filteredDataResources.value[0]);
 }
 
+// A list refresh alone doesn't replace the display. -1 targets the shared
+// selection, a non-negative index targets just that pane.
+function beginResourceLoad(pane, id = "") {
+  loadingPane.value = pane;
+  loadingResourceId.value = id;
+  resourcesLoading.value = true;
+  resourcesError.value = "";
+  return ++resourceRequestId;
+}
+
 async function refreshDataResources(options = {}) {
   if(catalogSourceKey.value==='seasonal') {
     clearSeasonalPresentation();
     seasonalDraftResource.value=null;seasonalDraftTime.value='';
   }
-  const requestId = ++resourceRequestId;
-  resourcesLoading.value = true;
-  resourcesError.value = "";
+  const requestId = beginResourceLoad(options.autoSelect ? selectedPane.value : null);
   try {
     const hasTimeRange = resourceStartTime.value && resourceEndTime.value;
     const isSeasonal = catalogSourceKey.value === 'seasonal';
@@ -2449,7 +2587,8 @@ async function refreshDataResources(options = {}) {
       ? await getForecastProducts(catalogModel.value.modelId, timeRange)
       : await getDisplayResources(sourceDataType(catalogSourceKey.value), timeRange);
     if (requestId !== resourceRequestId) return;
-    dataResources.value = result.items || [];
+    const business = catalogModel.value?.business;
+    dataResources.value = (result.items || []).filter(item => !business || item.product === business);
     if (isSeasonal && selectedSeasonalProduct.value && !seasonalProductOptions.value.some(item => item.value === selectedSeasonalProduct.value)) {
       selectedSeasonalProduct.value = "";
     }
@@ -2465,8 +2604,6 @@ async function refreshDataResources(options = {}) {
       ? filteredDataResources.value[0]
       : null;
     if (defaultResource) {
-      // 先结束列表请求状态，否则 selectDataResource 会因加载中而直接返回。
-      resourcesLoading.value = false;
       await selectDataResource(defaultResource);
     }
   } catch (err) {
@@ -2496,6 +2633,13 @@ function parsedResourcePayload(resource, sourceKey = catalogSourceKey.value) {
 async function readForecastProduct(item) {
   const title = resourceTitle(item);
   const result = await getModelRunResult(item.product_id);
+  if (item.product) {
+    return {
+      ...item, file_name: title, times: [],
+      meta: { ...result, file_name: title, time: resourceTimeRange(item), range: productRegion(item),
+        frame_count: item.frame_count ?? result.frame_count },
+    };
+  }
   const frames = result.frames.map(frame => {
     // Older model manifests contain UTC times without an explicit offset.
     const time = frame.valid_time.replace(" ", "T");
@@ -2509,23 +2653,22 @@ async function readForecastProduct(item) {
     ...item, file_name: title, times: frames.map(frame => frame.valid_time),
     meta: {
       frames, file_name: title, extent: result.extent, range: productRegion(item),
+      shape: result.shape, grid: result.grid, expected_step_seconds: result.expected_step_seconds,
+      spatial_resolution: result.spatial_resolution || result.resolution,
       element: result.field_info?.name_zh, unit: result.unit, colorbar: result.colorbar,
-      time: resourceTimeRange(item), extraRows: [{key: "product", label: "产品编号", value: item.product_id}],
+      time: resourceTimeRange(item),
     },
   };
 }
 
-async function selectDataResource(item, { replacePending = false, variableKey = null, validTime = null } = {}) {
+async function selectDataResource(item, { variableKey = null, validTime = null } = {}) {
   const id = resourceId(item);
-  if (!id || (resourcesLoading.value && !replacePending)) return;
+  if (!id) return;
   const targetPane = layout.value !== "1" && selectedPane.value >= 0 ? selectedPane.value : -1;
   const targetSource = catalogSourceKey.value;
   const timeStart = timestamp(resourceStartTime.value);
   const timeEnd = timestamp(resourceEndTime.value);
-  if (targetPane < 0 && targetSource !== "seasonal") selectedResourceUuid.value = id;
-  resourcesLoading.value = true;
-  resourcesError.value = "";
-  const requestId = ++resourceRequestId;
+  const requestId = beginResourceLoad(targetPane, id);
   try {
     const original = item.product_id ? await readForecastProduct(item) : await getDisplayResource(resourceRequest(item));
     if (requestId !== resourceRequestId) return;
@@ -2539,7 +2682,7 @@ async function selectDataResource(item, { replacePending = false, variableKey = 
     }
     resetTimebar();
     const nextProcessing = item.product_id ? [
-      {step: "读取预测产品", state: `${resource.times.length} 帧`, t: "", ok: true},
+      {step: "读取产品", state: resourceStatus(item), t: "", ok: true},
     ] : [
       {step: "上传/下载", state: "已入库", t: resource.create_time || "", ok: true},
       {step: "解析", state: "成功", t: resource.parse_finished_at || "", ok: true},
@@ -2835,6 +2978,7 @@ watch(active, () => {
 
 <style scoped>
 .ov {
+  position: relative;
   display: flex;
   gap: 10px;
   padding: 10px;
@@ -2850,11 +2994,20 @@ watch(active, () => {
 .rail button:hover { color: var(--text); background: var(--field); }
 .rail button.on { color: #fff; background: var(--accent); }
 
-.dock { flex-shrink: 0; width: 300px; display: flex; flex-direction: column; gap: 11px; padding: 15px; overflow: hidden; }
+.dock { position: relative; flex-shrink: 0; width: 300px; display: flex; flex-direction: column; gap: 11px; padding: 15px; overflow: hidden; }
 .dock-head { display: flex; align-items: center; justify-content: space-between; }
 .dock-head h3 { margin: 0; font-size: 15px; }
 .dock-head .el-icon { cursor: pointer; color: var(--muted); }
-.dock.seasonal-dock { overflow-y: auto; }
+.source-content { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: inherit; }
+.seasonal-dock .source-content { overflow-y: auto; }
+.ov > .floating {
+  position: absolute;
+  inset-block: 10px;
+  z-index: 1;
+  background: var(--glass-2);
+}
+.dock.floating { left: 88px; }
+.meta-panel.floating { right: 10px; }
 .seasonal-dock .resource-filter, .seasonal-dock .resource-head, .seasonal-dock .seasonal-filter-summary { flex-shrink: 0; }
 .seasonal-dock .resource-results { flex: 0 0 auto; overflow: visible; }
 .resource-filter { display: grid; gap: 9px; padding-bottom: 11px; border-bottom: 1px solid var(--border); }
@@ -2909,9 +3062,23 @@ watch(active, () => {
 .resource-head button:hover { color: var(--text); background: var(--field); }
 .resource-head button:disabled { cursor: wait; opacity: 0.55; }
 .resource-head .rotating { animation: resource-spin 0.8s linear infinite; }
-.resource-results { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-.resource-results::-webkit-scrollbar { width: 5px; }
-.resource-results::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.resource-results { flex: 1; min-height: 0; overflow-y: auto; }
+.source-content, .resource-results { scrollbar-width: none; }
+.source-content::-webkit-scrollbar, .resource-results::-webkit-scrollbar { display: none; }
+.resource-end { display: block; height: 1px; margin-top: -1px; }
+.source-content.has-more { mask-image: linear-gradient(#000 calc(100% - 38px), transparent calc(100% - 17px)); }
+.scroll-hint {
+  position: absolute;
+  inset: auto 15px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  pointer-events: none;
+}
 .resource-state { margin: 0; padding: 18px 8px; color: var(--muted); font-size: 12px; text-align: center; }
 .resource-state.error { color: var(--danger, #dc2626); }
 .resource-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
@@ -2981,8 +3148,9 @@ watch(active, () => {
 }
 
 .center {
+  isolation: isolate;
   flex: 1;
-  min-width: 0;
+  min-width: 720px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3001,6 +3169,29 @@ watch(active, () => {
   border: 1px solid var(--border);
   border-radius: 14px;
   transition: border-color 0.18s, box-shadow 0.18s;
+}
+
+.cell :deep(.display-loading) {
+  background: var(--glass);
+  backdrop-filter: blur(3px);
+  cursor: progress;
+}
+
+/* A second selection can start while Element Plus fades out the old mask. */
+.cell :deep(.display-loading.el-loading-fade-leave-active) {
+  pointer-events: none;
+  transition-duration: 0.12s;
+}
+
+.cell[aria-busy="true"] :deep(.display-loading.el-loading-fade-leave-active) {
+  display: none;
+}
+
+.cell :deep(.display-loading .el-loading-text) {
+  margin-top: 10px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .cell.sel {
@@ -3174,5 +3365,11 @@ watch(active, () => {
 
 .run {
   color: var(--accent);
+}
+
+@media (max-height: 730px) {
+  .dock { gap: 8px; padding-block: 10px; }
+  .resource-filter { gap: 5px; padding-bottom: 6px; }
+  .data-type-grid button { height: 27px; }
 }
 </style>

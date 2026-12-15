@@ -774,7 +774,8 @@ async function loadModels() {
   serviceError.value = "";
   try {
     const [registry, status] = await Promise.all([getDedicatedModels(), getModelHealth()]);
-    models.value = registry.length ? registry : fallbackModels;
+    const uploadModels = registry.filter(item => item.input?.type !== "business_action");
+    models.value = uploadModels.length ? uploadModels : fallbackModels;
     health.value = status;
     serviceOnline.value = true;
     if (!models.value.some(item => item.id === modelId.value)) {

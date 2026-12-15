@@ -1,14 +1,24 @@
 <template>
-  <div class="layer-card" :class="{ collapsed }">
+  <div class="layer-card" :class="{ collapsed, 'overview-layer': overview }">
     <div class="lc-body">
-      <div class="lc-header">
+      <div v-if="!overview" class="lc-header">
         <span class="lc-badge">{{ badge }}</span>
         <span class="lc-file" :title="file">{{ file || '—' }}</span>
       </div>
 
       <!-- 信息区 -->
-      <div v-if="$slots.default" class="lc-controls">
+      <div v-if="$slots.default || regionClip?.choices.length || regionClip?.notice" class="lc-controls">
         <slot />
+        <template v-if="regionClip && !collapsed">
+          <label v-if="regionClip.choices.length > 1" class="lc-row">
+            <span>城市</span>
+            <select v-model="regionClip.selection" aria-label="切换城市">
+              <option value="all">全部城市（{{ regionClip.choices.length }}）</option>
+              <option v-for="city in regionClip.choices" :key="city.id" :value="city.id">{{ city.name }}</option>
+            </select>
+          </label>
+          <p v-if="regionClip.notice" class="lc-note" role="status">{{ regionClip.notice }}</p>
+        </template>
       </div>
       <div v-if="showLegend" class="lc-legend">
         <small v-if="legendTitle">{{ legendTitle }}</small>
@@ -49,7 +59,9 @@ const props = defineProps({
 });
 
 const collapsed = ref(props.initialCollapsed);
+const overview = inject("overviewDisplay", false);
 const controls = inject("mapControls", null);
+const regionClip = inject("regionClip", null);
 </script>
 
 <style scoped>
@@ -61,7 +73,17 @@ const controls = inject("mapControls", null);
   pointer-events: none;
 }
 
-.layer-card.collapsed {
+.overview-layer .lc-controls {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.overview-layer .lc-controls :deep(> *) {
+  grid-column: 1 / -1;
+}
+
+.overview-layer .lc-controls :deep(.lc-row) {
+  grid-template-columns: subgrid;
 }
 
 /* 卡片主体：玻璃质感 + 左侧直角，内容裁切 */

@@ -1,0 +1,43 @@
+数据总览行政区裁剪边界，仅用于气象栅格的展示，未改动原始气象数据。
+
+中国省市和全国范围取自 Supeset/China-GeoData
+https://github.com/Supeset/China-GeoData/tree/main/geojson
+china_province.geojson, china_province_full.geojson, china_province_city_full.geojson
+已将边界线标注与面分离，修复几何、简化顶点、降低坐标精度并按行政区划代码索引。
+
+其他国家及地区取自 Natural Earth，Admin 0 – Countries 1:50m（公有领域）
+https://www.naturalearthdata.com/downloads/50m-cultural-vectors/
+https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_50m_admin_0_countries.geojson
+已简化顶点并按 ADM0_A3 索引。core 和 parts 仅用于辅助识别带有远端岛屿的地区，不用于生成边界。
+
+美国局部栅格所用县及同级行政区边界来自 U.S. Census Bureau，2025 Cartographic Boundary Files，1:5,000,000。
+https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html
+https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_county_5m.zip
+us-counties.json 按 GEOID 排序，使用 Shapely coverage_simplify（0.008°）保留共享边界，坐标精度为 0.0001°。
+仅在美国局部范围按需读取。县界用于地图显示，不改变气象数据的分辨率。
+
+china.json、cities.json、world.json 以代码为键，值为 MultiPolygon 的经纬度坐标。
+index.json 中 bbox 为西、南、东、北。离线展示使用，无需请求第三方服务。
+
+Supeset/China-GeoData
+MIT License
+
+Copyright (c) 2025 圈集
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
