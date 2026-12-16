@@ -1,6 +1,7 @@
 node_modules/
 .artifacts/
 dist/
+dist_bak_*/
 .env.local
 .env.*.local
 dev-server.log
