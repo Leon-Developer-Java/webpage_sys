@@ -111,7 +111,7 @@
                       {{ cycleTransferLabel(cycle) }}<template v-if="cycle.status==='downloading' && cycle.download_rate_bps > 0"> · {{ formatRate(cycle.download_rate_bps) }}</template>
                     </div>
                     <el-progress :percentage="cyclePercent(cycle)" :stroke-width="4" :show-text="false" />
-                    <div class="cycle-actions"><em>{{ cycleRetentionLabel(cycle) }}</em><button v-if="Number(getUser()?.role)>=3" class="cycle-delete" aria-label="删除资料周期" title="删除资料周期" :disabled="cycleDeleteBusy(item.provider,cycle.cycle)" @click="removeCycle(item.provider,cycle.cycle)">{{cycleDeleteBusy(item.provider,cycle.cycle)?'…':'×'}}</button></div>
+                    <div class="cycle-actions"><em>{{ cycleRetentionLabel(cycle) }}</em><button v-if="Number(getUser()?.role)>=3" class="cycle-delete" aria-label="删除资料周期" :title="cycle.cleanup_allowed === false ? cycleRetentionLabel(cycle) : '删除资料周期'" :disabled="cycle.cleanup_allowed === false || cycleDeleteBusy(item.provider,cycle.cycle)" @click="removeCycle(item.provider,cycle.cycle)">{{cycleDeleteBusy(item.provider,cycle.cycle)?'…':'×'}}</button></div>
                     <ForcingAttemptHistory v-if="options?.workbench_management?.forcing_attempt_history" :key="cycleKey(item.provider,cycle.cycle)" :source="item.provider" :cycle="cycle.cycle" />
                     <p v-if="cycleDeletions[cycleKey(item.provider,cycle.cycle)]" class="cycle-delete-status" role="status">{{cycleDeletionLabel(cycleDeletions[cycleKey(item.provider,cycle.cycle)])}} · {{cycleDeletions[cycleKey(item.provider,cycle.cycle)].phase==='queued'?'等待':'执行'}} {{deletionSeconds(cycleDeletions[cycleKey(item.provider,cycle.cycle)])}} 秒</p>
                   </article>
@@ -332,7 +332,8 @@ function cycleLabel(cycle) {
   if (cycle?.task_required || cycle?.task_reference_count) return `任务使用中 · ${status}`;
   if (cycle?.target && cycleNeedsCleanup(cycle)) return "等待管理员核验";
   if (cycle?.prefetch_target) return `后台预取 · ${status}`;
-  if (cycle?.explicitly_held) return `手动保留 · ${status}`;
+  const protection = cycleQueueProtectionLabel(cycle);
+  if (protection) return `${protection} · ${status}`;
   if (cycle?.retained) return `保留 · ${status}`;
   return cycle?.complete ? "已就绪" : status;
 }
@@ -645,7 +646,26 @@ async function pollCycleDeletions(){
   if(result.removed||result.status==='complete'){dataStatus.value={...dataStatus.value,pool_items:(dataStatus.value?.pool_items||[]).map(pool=>pool.provider===item.source?{...pool,cycles:(pool.cycles||[]).filter(cycle=>cycle.cycle!==item.cycle)}:pool)};if(!item.removed){ElMessage.success(result.removed?'资料已移除，后台清理空间':'资料周期已删除');refreshPool(true);}}
  }));
 }
-function cycleRetentionLabel(cycle){if(cycle.explicitly_held)return '手动保留';if(cycle.retained_complete)return '保留周期';if(cycle.task_required||cycle.task_reference_count)return '任务使用中';if(['downloading','paused','status_unknown','queued','waiting_publish','rate_limited'].includes(cycle.status))return poolStatus(cycle.status);if(cycle.protected)return '引用保护';if(cycle.cleanup_allowed)return '待清理';return '状态待核验';}
+function cycleQueueProtectionLabel(cycle) {
+  return ({
+    legacy_task_reference: '旧任务引用待核验',
+    task_reference: '任务或下载引用保护',
+    prefetch_reference: '后台预取保护',
+    queue_state_unknown: '资料队列待核验',
+  })[cycle?.queue_cleanup_blocker] || '';
+}
+function cycleRetentionLabel(cycle) {
+  if (cycle.retained_complete) return '保留周期';
+  if (cycle.task_required || cycle.task_reference_count) return '任务使用中';
+  if (cycle.download_reference_count) return '下载请求引用保护';
+  const protection = cycleQueueProtectionLabel(cycle);
+  if (protection) return protection;
+  if (['downloading','paused','status_unknown','queued','waiting_publish','rate_limited'].includes(cycle.status)) return poolStatus(cycle.status);
+  if (cycle.cleanup_reason === 'download_in_progress') return '下载尚未结束';
+  if (cycle.target || cycle.prefetch_target) return '最新预取周期';
+  if (cycle.protected) return '引用保护';
+  return cycle.cleanup_allowed ? '待清理' : '状态待核验';
+}
 function confirmCleanupCycle() { management.value?.cleanup(selectedSource.value); }
 
 watch([() => route.path, () => route.query.view, () => route.query.task_id], syncRoute);
